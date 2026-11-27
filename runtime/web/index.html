@@ -115,7 +115,7 @@
       <div id="stageWrap" class="stage-wrap hidden">
         <div id="previewStage" class="preview-stage">
           <img id="imagePreview" class="stage-media hidden" alt="Animated source preview" draggable="false">
-          <video id="videoPreview" class="stage-media hidden" muted playsinline loop draggable="false"></video>
+          <video id="videoPreview" class="stage-media hidden" preload="auto" muted playsinline loop draggable="false"></video>
           <video id="loopHeadPreview" class="stage-media hidden" muted playsinline aria-hidden="true"></video>
           <div id="splitOverlay" class="split-overlay" aria-hidden="true"></div>
           <div id="panPad" class="pan-pad hidden" role="group" aria-label="Pan media"><button id="panKnob" class="pan-knob" type="button" aria-label="Drag to reposition media" title="Drag this square to reposition"></button></div>
@@ -148,6 +148,7 @@
           <span id="seekTime">0.00 / 0.00s</span>
         </div>
         <div class="trim-caption"><span class="trim-start-label">Start</span><span class="trim-end-label">End</span> · Drag either handle to trim and preview. Click the track to scrub. <span id="clipDuration"></span></div>
+        <div id="videoPreviewStatus" class="tool-note" role="status"></div>
         <div id="loopInfo" class="tool-note"></div>
       </div>
 
@@ -157,6 +158,7 @@
     <section class="card controls">
       <button id="processButton" class="primary" disabled>Build 2 Steam-ready GIFs</button>
       <div id="status" class="status">Idle</div>
+      <div id="exportStatus" class="status" role="status"></div>
       <div id="result" class="result hidden"></div>
     </section>
 

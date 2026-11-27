@@ -213,6 +213,30 @@ def _detect_color_matrix(
     return "bt601", "SD source without matrix metadata; using BT.601"
 
 
+def _video_track_end(path: Path, container_duration: float) -> float:
+    """Read timestamps from video packets without decoding the video or audio."""
+    try:
+        with tempfile.TemporaryFile() as timestamps:
+            subprocess.run(
+                [ffmpeg_exe(), "-v", "error", "-i", str(path), "-map", "0:v:0",
+                 "-c", "copy", "-f", "framecrc", "-"],
+                stdout=timestamps, stderr=subprocess.DEVNULL, check=True, timeout=25,
+            )
+            timestamps.seek(0)
+            time_base = 0
+            last_end = 0
+            for line in timestamps:
+                if line.startswith(b"#tb 0:"):
+                    num, den = map(int, line.split(b":", 1)[1].split(b"/"))
+                    time_base = num / den
+                elif not line.startswith(b"#"):
+                    _, _, pts, duration, *_ = line.split(b",", 4)
+                    last_end = max(last_end, int(pts) + int(duration))
+            return min(container_duration, last_end * time_base) if last_end and time_base else container_duration
+    except (OSError, ValueError, ZeroDivisionError, subprocess.SubprocessError):
+        return container_duration
+
+
 def probe_media(path: Path) -> dict:
     if imageio_ffmpeg is None:
         raise MediaError("imageio-ffmpeg is not installed.")
@@ -230,6 +254,8 @@ def probe_media(path: Path) -> dict:
     pix_fmt = str(meta.get("pix_fmt") or "")
     metadata_text = _video_metadata_text(path)
     _validate_video_color_and_pixels(metadata_text)
+    if duration and re.search(r"^\s*Stream #.*\bAudio:", metadata_text, re.MULTILINE | re.IGNORECASE):
+        duration = _video_track_end(path, duration)
     matrix, matrix_reason = _detect_color_matrix(path, int(w), int(h), pix_fmt, metadata_text)
     return {
         "width": int(w),
@@ -674,32 +700,33 @@ def _scale_filter(width: int, height: int, *, flags: str = "lanczos", matrix: st
     return f"scale={width}:{height}{extra}:flags={flags}{matrix_args}"
 
 
-def _source_filter(canvas_w: int, canvas_h: int, fps: float, fit: str, zoom: float, pan_x: float, pan_y: float, mode: str, matrix: str | None = None) -> str:
+def _source_filter(canvas_w: int, canvas_h: int, fps: float, fit: str, zoom: float, pan_x: float, pan_y: float, mode: str, matrix: str | None = None, tint: tuple[float, float, float, float] = (1, 0, 0, 0)) -> str:
     fps = max(1.0, float(fps))
+    tint_filter = _tint_filter(tint)
     if mode == "optimize":
-        return f"fps={fps:.6f},{SQUARE_PIXEL_FILTER},{_scale_filter(canvas_w, canvas_h, matrix=matrix)},setsar=1"
+        return f"fps={fps:.6f},{SQUARE_PIXEL_FILTER},{_scale_filter(canvas_w, canvas_h, matrix=matrix)},setsar=1{tint_filter}"
     zoom = max(1.0, min(float(zoom), 4.0))
     px = min(1.0, max(0.0, (float(pan_x) + 1.0) / 2.0))
     py = min(1.0, max(0.0, (float(pan_y) + 1.0) / 2.0))
     matrix_args = f":in_color_matrix={matrix}:out_color_matrix={matrix}" if matrix else ""
     if fit == "contain":
         return (
-            f"fps={fps:.6f},{SQUARE_PIXEL_FILTER},scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease:flags=lanczos{matrix_args},setsar=1,"
+            f"fps={fps:.6f},{SQUARE_PIXEL_FILTER},scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease:flags=lanczos{matrix_args},setsar=1{tint_filter},"
             f"pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2:black"
         )
     if fit == "stretch":
         base = f"fps={fps:.6f},{SQUARE_PIXEL_FILTER},scale={canvas_w}:{canvas_h}:flags=lanczos{matrix_args},setsar=1"
         if zoom <= 1.000001:
-            return base
+            return base + tint_filter
         return (
             f"{base},"
             f"scale='max(1,trunc(iw*{zoom:.6f}))':'max(1,trunc(ih*{zoom:.6f}))':flags=lanczos,"
-            f"crop={canvas_w}:{canvas_h}:x='(iw-ow)*{px:.6f}':y='(ih-oh)*{py:.6f}',setsar=1"
+            f"crop={canvas_w}:{canvas_h}:x='(iw-ow)*{px:.6f}':y='(ih-oh)*{py:.6f}',setsar=1{tint_filter}"
         )
     return (
         f"fps={fps:.6f},{SQUARE_PIXEL_FILTER},scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=increase:flags=lanczos{matrix_args},setsar=1,"
         f"scale='max(1,trunc(iw*{zoom:.6f}))':'max(1,trunc(ih*{zoom:.6f}))':flags=lanczos,"
-        f"crop={canvas_w}:{canvas_h}:x='(iw-ow)*{px:.6f}':y='(ih-oh)*{py:.6f}',setsar=1"
+        f"crop={canvas_w}:{canvas_h}:x='(iw-ow)*{px:.6f}':y='(ih-oh)*{py:.6f}',setsar=1{tint_filter}"
     )
 
 
@@ -827,7 +854,7 @@ def _encode_candidate(
     boxes = geom["boxes"]
     indices = list(range(len(boxes))) if box_indices is None else list(box_indices)
     dither = _dither_for_colors(colors)
-    source_filter = _source_filter(cw, ch, fps, fit, zoom, pan_x, pan_y, mode, matrix) + _tint_filter(tint)
+    source_filter = _source_filter(cw, ch, fps, fit, zoom, pan_x, pan_y, mode, matrix, tint)
 
     if len(boxes) == 1 and indices == [0]:
         out_path = work / f"candidate-{cw}x{ch}-{fps:.3f}-{colors}-1.gif"
@@ -891,7 +918,7 @@ def _encode_artwork_dither_candidate(
     """Encode both Artwork cuts once with one shared 256-color dithered stream."""
     cw, ch = canvas
     geom = geometry_for("artwork", cw, ch)
-    source_filter = _source_filter(cw, ch, fps, fit, zoom, pan_x, pan_y, "artwork", matrix) + _tint_filter(tint)
+    source_filter = _source_filter(cw, ch, fps, fit, zoom, pan_x, pan_y, "artwork", matrix, tint)
     palette_path = work / f"quality-palette-{cw}x{ch}-{fps:.3f}.png"
     if not palette_path.exists():
         _generate_palette(path, palette_path, source_filter, start, duration, 256)
@@ -976,7 +1003,7 @@ def _encode_adaptive_candidate(
     geom = geometry_for(mode, cw, ch)
     boxes = geom["boxes"]
     indices = list(range(len(boxes))) if box_indices is None else list(box_indices)
-    source_filter = _source_filter(cw, ch, fps, fit, zoom, pan_x, pan_y, mode, matrix) + _tint_filter(tint)
+    source_filter = _source_filter(cw, ch, fps, fit, zoom, pan_x, pan_y, mode, matrix, tint)
     out_paths = [work / f"adaptive-{cw}x{ch}-{fps:.3f}-{colors}-{i+1}.gif" for i in indices]
 
     if len(indices) == 1:
@@ -1037,7 +1064,7 @@ def _encode_workshop_local_adaptive_candidate(
     cw, ch = canvas
     geom = geometry_for("workshop", cw, ch)
     boxes = geom["boxes"]
-    source_filter = _source_filter(cw, ch, fps, fit, zoom, pan_x, pan_y, "workshop", matrix) + _tint_filter(tint)
+    source_filter = _source_filter(cw, ch, fps, fit, zoom, pan_x, pan_y, "workshop", matrix, tint)
     out_paths = [work / f"workshop-local-{cw}x{ch}-{fps:.3f}-{i+1}.gif" for i in range(len(boxes))]
 
     tile_labels = "".join(f"[tile{i}]" for i in range(len(boxes)))
@@ -1358,7 +1385,7 @@ def _smooth_loop_video(path: Path, output: Path, canvas: tuple[int, int], fps: f
                        fit: str, zoom: float, pan_x: float, pan_y: float, mode: str,
                        matrix: str | None, start: float, frame_count: int, blend_frames: int,
                        tint: tuple[float, float, float, float] = (1, 0, 0, 0)) -> None:
-    source = _source_filter(*canvas, fps, fit, zoom, pan_x, pan_y, mode, matrix) + _tint_filter(tint)
+    source = _source_filter(*canvas, fps, fit, zoom, pan_x, pan_y, mode, matrix, tint)
     blend = blend_frames / fps
     offset = (frame_count - 2 * blend_frames) / fps
     graph = (

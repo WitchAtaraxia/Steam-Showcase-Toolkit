@@ -41,12 +41,14 @@ from media_engine import (
     tint_channels,
     tint_gif_file,
     _tint_filter,
+    _fit_artwork_gifs,
+    SQUARE_PIXEL_FILTER,
 )
 
 APP_DIR = Path(__file__).resolve().parent
 WEB_DIR = APP_DIR / "web"
 PROJECTS_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "SteamShowcaseToolkit" / "projects"
-APP_VERSION = "1.2"
+APP_VERSION = "1.3"
 RELEASES_URL = "https://github.com/WitchAtaraxia/Steam-Showcase-Toolkit/releases"
 
 
@@ -344,6 +346,30 @@ def _rename_optimize_output(zip_data: bytes, meta: dict, source_name: str) -> tu
 COLLAGE_PAGES_MAGIC = b"SSTPAGESGIF1\n"
 COLLAGE_PAGES_MAX_MANIFEST = 1024 * 1024
 COLLAGE_PAGES_MAX = 64
+
+
+def _fit_collage_gif(data: bytes, limit: int = STEAM_LIMIT) -> bytes:
+    if len(data) <= limit:
+        return data
+    fitted = _fit_artwork_gifs([data], limit)
+    if fitted:
+        return fitted[0][0]
+    raise CropError("This collage GIF exceeds 5 MiB. Reduce the canvas height, shorten the animation, or use fewer slideshow pages.")
+
+
+def _make_video_preview(source: Path, output: Path) -> None:
+    resize = "scale='max(2,min(960,iw))':'max(2,min(960,ih))':force_original_aspect_ratio=decrease:force_divisible_by=2"
+    try:
+        subprocess.run(
+            [ffmpeg_exe(), "-nostdin", "-y", "-v", "error", "-i", str(source), "-map", "0:v:0", "-an",
+             "-vf", f"{SQUARE_PIXEL_FILTER},{resize},setsar=1", "-c:v", "libx264",
+             "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(output)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True, timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise CropError("A compatible video preview could not be created. You can still export from the source.") from exc
+    if not output.stat().st_size:
+        raise CropError("The compatible video preview is empty.")
 
 
 def _encode_collage_pages_gif(page_paths: list[Path], hold_cs: list[int], limit: int = STEAM_LIMIT) -> tuple[bytes, dict]:
@@ -1289,82 +1315,18 @@ def process_static_image(
         framed.close()
 
 
-def artwork_geometry(width: int, height: int) -> dict:
-    """Match p1ayer's Artwork Showcase sizing logic for the normal 2-piece layout."""
-    if width <= 0 or height <= 0:
-        raise CropError("Invalid image dimensions.")
-
-    steam_height = math.floor((height * 613) / width)
-    if steam_height <= 0:
-        raise CropError("Image is too wide for Artwork Showcase geometry.")
-
-    big = math.floor((height * 508) / steam_height)
-    small = math.floor((height * 102) / steam_height)
-
-    # p1ayer measures the rendered <img> heights in Steam's profile CSS. The
-    # actual images are capped at 506 px and 100 px respectively, then the
-    # intrinsic crop widths are nudged until the rounded heights match.
-    for _ in range(max(width * 2, 1000)):
-        if big <= 0 or small <= 0:
-            raise CropError("Image dimensions are too small for Artwork Showcase.")
-        big_display_h = round(height * min(506, big) / big)
-        small_display_h = round(height * min(100, small) / small)
-        if big_display_h == small_display_h:
-            break
-        if big_display_h > small_display_h:
-            big += 1
-            small -= 1
-        else:
-            big -= 1
-    else:
-        raise CropError("Could not resolve Artwork Showcase crop geometry.")
-
-    if big + small > width:
-        raise CropError("Image is too narrow for a two-piece Artwork Showcase crop.")
-
-    left_offset = width - small
-    return {
-        "mode": "artwork",
-        "width": width,
-        "height": height,
-        "big_width": big,
-        "small_width": small,
-        "left_offset": left_offset,
-        "gap": max(0, left_offset - big),
-        "boxes": [(0, 0, big, height), (left_offset, 0, width, height)],
-    }
-
-
-def workshop_geometry(width: int, height: int) -> dict:
-    """Match p1ayer's five-piece Workshop Showcase crop geometry."""
-    if width <= 0 or height <= 0:
-        raise CropError("Invalid image dimensions.")
-    slice_width = round((123 * width) / 632)
-    if slice_width <= 0 or slice_width > width:
-        raise CropError("Image is too narrow for Workshop Showcase geometry.")
-    gap = round((width - slice_width * 5) / 4)
-    step = slice_width + gap
-    xs = [0, step, step * 2, step * 3, width - slice_width]
-    boxes = [(x, 0, x + slice_width, height) for x in xs]
-    if any(x < 0 or x + slice_width > width for x in xs):
-        raise CropError("Image is too narrow for a five-piece Workshop Showcase crop.")
-    return {
-        "mode": "workshop",
-        "width": width,
-        "height": height,
-        "slice_width": slice_width,
-        "gap": gap,
-        "offsets": xs,
-        "boxes": boxes,
-    }
-
-
 def get_geometry(mode: str, width: int, height: int) -> dict:
+    if mode not in {"artwork", "workshop"}:
+        raise CropError(f"Unknown showcase mode: {mode}")
+    if width <= 0 or height <= 0:
+        raise CropError("Invalid image dimensions.")
+    try:
+        geometry = media_geometry_for(mode, width, height)
+    except MediaError as exc:
+        raise CropError(str(exc)) from exc
     if mode == "artwork":
-        return artwork_geometry(width, height)
-    if mode == "workshop":
-        return workshop_geometry(width, height)
-    raise CropError(f"Unknown showcase mode: {mode}")
+        geometry["left_offset"] = geometry["boxes"][1][0]
+    return {"mode": mode, "width": width, "height": height, **geometry}
 
 
 def _inspect_gif(path: Path) -> dict:
@@ -2660,7 +2622,19 @@ class Handler(BaseHTTPRequestHandler):
             tmp.close()
             tmp_path = Path(tmp.name)
             _read_project_manifest(tmp_path)
-            os.replace(tmp_path, target)
+            if overwrite:
+                os.replace(tmp_path, target)
+            else:
+                # Reserve the destination atomically after the upload is validated.
+                try:
+                    if os.name == "nt":
+                        os.rename(tmp_path, target)
+                    else:
+                        os.link(tmp_path, target)
+                        tmp_path.unlink()
+                except FileExistsError:
+                    tmp_path.unlink(missing_ok=True)
+                    return self._json(409, {"error": "A project with that name already exists", "name": target.name})
             return self._json(200, {"ok": True, "name": target.name, "size": target.stat().st_size})
         except CropError as exc:
             tmp.close()
@@ -2737,6 +2711,7 @@ class Handler(BaseHTTPRequestHandler):
                             fh.write(chunk); remaining -= len(chunk)
                     paths.append(path)
                 data, meta = _encode_collage_pages_gif(paths, holds, limit)
+                data = _fit_collage_gif(data, min(limit, STEAM_LIMIT))
             except CropError as exc:
                 return self._json(400, {"error": str(exc)})
 
@@ -2745,7 +2720,7 @@ class Handler(BaseHTTPRequestHandler):
             "Content-Disposition": f'attachment; filename="{filename}"',
             "X-SST-Strategy": meta["strategy"],
             "X-SST-Colors": str(meta["colors"]),
-            "X-SST-Over-Limit": "1" if meta["over_limit"] else "0",
+            "X-SST-Over-Limit": "0",
             "X-SST-Width": str(meta["width"]),
             "X-SST-Height": str(meta["height"]),
         }
@@ -2890,13 +2865,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self._process_collage_pages_gif(parsed)
             finally:
                 _server_job_finished(self.server)
-        if parsed.path not in {"/api/process", "/api/probe", "/api/best-loop"}:
+        if parsed.path not in {"/api/process", "/api/probe", "/api/best-loop", "/api/video-preview", "/api/collage-fit-gif"}:
             return self._json(404, {"error": "Not found"})
 
         _server_job_started(self.server)
         tmp_path = None
         try:
             tmp_path, qs, suffix = self._read_upload(parsed)
+
+            if parsed.path == "/api/video-preview":
+                with tempfile.TemporaryDirectory(prefix="sst_preview_") as folder:
+                    preview = Path(folder) / "preview.mp4"
+                    _make_video_preview(tmp_path, preview)
+                    return self._send_file(preview, "video/mp4")
+
+            if parsed.path == "/api/collage-fit-gif":
+                if suffix != ".gif" or tmp_path.stat().st_size > 10_000_000:
+                    raise CropError("This collage GIF is too large to optimize safely. Reduce its height or shorten the animation.")
+                return self._send(200, _fit_collage_gif(tmp_path.read_bytes()), "image/gif")
 
             if parsed.path == "/api/probe":
                 info = _probe_static_image(tmp_path) if suffix in STATIC_IMAGE_SUFFIXES else probe_media(tmp_path)

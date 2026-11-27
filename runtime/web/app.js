@@ -3,7 +3,7 @@ const $$ = (s) => [...document.querySelectorAll(s)];
 const state = {
   file: null, url: null, width: 0, height: 0, fps: 0, duration: 0,
   mode: 'artwork', kind: null, panX: 0, panY: 0, transformDirty: false,
-  generation: 0, ready: false, exporting: false,
+  generation: 0, ready: false, exporting: false, previewJob: null,
 };
 
 const fileInput = $('#fileInput'), dropZone = $('#dropZone'), processButton = $('#processButton');
@@ -23,7 +23,7 @@ function setTool(tool){
 }
 $$('.tool-tab').forEach(btn => btn.addEventListener('click', () => setTool(btn.dataset.tool)));
 
-const statusEl = $('#status'), resultEl = $('#result'), badge = $('#qualityBadge');
+const statusEl = $('#status'), exportStatusEl = $('#exportStatus'), resultEl = $('#result'), badge = $('#qualityBadge');
 const stage = $('#previewStage'), overlay = $('#splitOverlay'), imagePreview = $('#imagePreview'), videoPreview = $('#videoPreview'), panPad = $('#panPad'), panKnob = $('#panKnob');
 const heightInput = $('#heightInput'), fitInput = $('#fitInput'), zoomInput = $('#zoomInput'), zoomValue = $('#zoomValue');
 const tintColor = $('#tintColor'), tintStrength = $('#tintStrength');
@@ -67,21 +67,32 @@ function isImage() { return state.kind === 'image'; }
 function clamp(v,a,b){ return Math.max(a,Math.min(b,v)); }
 function isUnframedMode(){ return state.mode==='optimize'; }
 function canFrameMode(){ return !isUnframedMode(); }
+function usesLegacyGif(){
+  return isGif()&&!state.transformDirty&&(
+    (state.mode==='artwork'&&state.width>=613)||
+    (state.mode==='workshop'&&state.width>=632)||
+    state.mode==='optimize'
+  );
+}
+function roundCrop(n){
+  const whole=Math.floor(n);
+  return n-whole===.5&&whole%2===0?whole:Math.round(n);
+}
 
 function artworkGeometry(w,h) {
   const steamHeight = Math.floor(h*613/w); if (steamHeight<=0) throw new Error('Too wide for Artwork geometry.');
   let big=Math.floor(h*508/steamHeight), small=Math.floor(h*102/steamHeight);
   for(let i=0;i<Math.max(w*2,1000);i++){
     if(big<=0||small<=0) throw new Error('Too small for Artwork geometry.');
-    const bh=Math.round(h*Math.min(506,big)/big), sh=Math.round(h*Math.min(100,small)/small);
-    if(bh===sh){const left=w-small; return {big,small,left,gap:Math.max(0,left-big)};}
+    const bh=roundCrop(h*Math.min(506,big)/big), sh=roundCrop(h*Math.min(100,small)/small);
+    if(bh===sh){const left=w-small; if(big>left)break;return {big,small,left,gap:left-big,boxes:[[0,big],[left,w]]};}
     if(bh>sh){big++;small--;} else big--;
   }
   throw new Error('Could not resolve Artwork geometry.');
 }
 function workshopGeometry(w) {
-  const slice=Math.round(123*w/632), gap=Math.round((w-slice*5)/4), step=slice+gap;
-  return {slice,gap,offsets:[0,step,step*2,step*3,w-slice]};
+  const slice=roundCrop(123*w/632), gap=roundCrop((w-slice*5)/4), step=slice+gap;
+  return {slice,gap,boxes:[0,step,step*2,step*3,w-slice].map(x=>[x,x+slice])};
 }
 
 function previewCanvas() {
@@ -89,6 +100,7 @@ function previewCanvas() {
   if (state.mode === 'optimize') return {w:state.width,h:state.height};
   if (state.mode === 'guide_long') return {w:320,h:550};
   if (state.mode === 'guide_square') return {w:320,h:320};
+  if(usesLegacyGif()&&Math.max(state.width,state.height)<=1000) return {w:state.width,h:state.height};
   const bw=modeBaseWidth(), h=frameHeight();
   if(fitInput.value==='stretch'&&!h) return {w:bw,h:state.height};
   return {w:bw,h:h || Math.max(1,Math.round(bw*state.height/state.width))};
@@ -98,16 +110,20 @@ function resetMediaElements(){
   hideLoopBlend(); loopHeadPreview.removeAttribute('src'); loopHeadPreview.load();
   imagePreview.removeAttribute('src'); videoPreview.removeAttribute('src'); videoPreview.load();
 }
-function buildOverlay(){
+function buildOverlay(canvas=previewCanvas()){
   overlay.innerHTML='';
   if(!['artwork','workshop'].includes(state.mode)) return;
   const addGap=(left,width)=>{ const d=document.createElement('div'); d.className='split-gap'; d.style.left=`${left*100}%`; d.style.width=`${width*100}%`; overlay.appendChild(d); };
   const addEdge=(left)=>{ const d=document.createElement('div'); d.className='split-edge'; d.style.left=`${left*100}%`; overlay.appendChild(d); };
-  if(state.mode==='artwork'){
-    addEdge(506/613); addGap(506/613,7/613); addEdge(513/613);
-  } else {
-    const slice=123/632, gap=(632-123*5)/4/632;
-    for(let i=1;i<5;i++){ const left=i*slice+(i-1)*gap; addEdge(left); addGap(left,gap); addEdge(left+gap); }
+  try{
+    const {w,h}=canvas;
+    const {boxes}=state.mode==='artwork'?artworkGeometry(w,h):workshopGeometry(w);
+    for(let i=1;i<boxes.length;i++){
+      const left=boxes[i-1][1]/w,right=boxes[i][0]/w;
+      addEdge(left);if(right>left)addGap(left,right-left);addEdge(right);
+    }
+  }catch{
+    // Geometry errors are shown next to the preview.
   }
 }
 function previewLayout(){
@@ -150,6 +166,7 @@ function applyFraming(){
   const maxW=Math.min(632,$('#stageWrap').clientWidth), scale=Math.min(1,maxW/c.w,maxH/c.h);
   stage.style.width=`${Math.max(1,c.w*scale)}px`;
   stage.style.height=`${Math.max(1,c.h*scale)}px`;
+  stage.style.backgroundColor=isVideo()&&canFrameMode()&&fitInput.value==='contain'?'#000':'';
   const media=isVideo()?videoPreview:imagePreview;
   const layout=previewLayout();
   media.style.objectFit='fill';
@@ -168,7 +185,7 @@ function applyFraming(){
   updatePanPad(layout);
   const blendOpacity=loopHeadPreview.style.opacity;
   loopHeadPreview.style.cssText=videoPreview.style.cssText; loopHeadPreview.style.opacity=blendOpacity;
-  buildOverlay();
+  buildOverlay(c);
   updateGeometryText();
 }
 function updateGeometryText(){
@@ -177,7 +194,9 @@ function updateGeometryText(){
   let text=`Source ${state.width}×${state.height}`;
   if(isVideo()) text+=` · ${state.duration.toFixed(2)}s · ${state.fps.toFixed(2)} FPS`;
   if(state.mode==='artwork'){
-    const g=artworkGeometry(c.w,c.h); text+=` → frame ${c.w}×${c.h}; Artwork split ≈ ${g.big} + ${g.small}, gap ${g.gap}.`;
+    try{
+      const g=artworkGeometry(c.w,c.h); text+=` → frame ${c.w}×${c.h}; Artwork split ≈ ${g.big} + ${g.small}, gap ${g.gap}.`;
+    }catch{ text+=' · Set a taller frame to preview the split.'; }
   } else if(state.mode==='workshop'){
     const g=workshopGeometry(c.w); text+=` → frame ${c.w}×${c.h}; five ≈ ${g.slice}px slices, gap ${g.gap}px.`;
   } else if(state.mode==='guide_long'){
@@ -188,7 +207,6 @@ function updateGeometryText(){
     text+=` → one ${c.w}×${c.h} file; no cuts. Pan/zoom chooses the framing; width stays 630px.`;
   } else text+=` → no crop; optimizer keeps the largest useful result it can fit.`;
   if(isGif()&&!state.transformDirty&&state.mode==='workshop'&&state.width<632){
-    const native=workshopGeometry(state.width).slice;
     text+=` Source is ${state.width}px wide; output is normalized to Steam width. Use Stretch to keep the current height.`;
   }
   if(isGif()&&!state.transformDirty&&state.mode==='artwork'&&state.width<613){
@@ -266,6 +284,54 @@ async function postFile(path, params={}, file=state.file){
   const q=new URLSearchParams({...params,filename:file.name});
   return fetch(`${path}?${q}`,{method:'POST',headers:{'Content-Type':file.type||'application/octet-stream'},body:file});
 }
+function loadPreviewSource(url, signal){
+  return new Promise((resolve,reject)=>{
+    function finish(error){
+      clearTimeout(timer);
+      videoPreview.removeEventListener('loadeddata',loaded);
+      videoPreview.removeEventListener('error',failed);
+      signal.removeEventListener('abort',failed);
+      if(error)reject(error);else resolve();
+    }
+    const loaded=()=>finish(),failed=()=>finish(new Error('Video preview unavailable.'));
+    const timer=setTimeout(failed,8000);
+    videoPreview.addEventListener('loadeddata',loaded);
+    videoPreview.addEventListener('error',failed);
+    signal.addEventListener('abort',failed);
+    if(signal.aborted)failed();
+    else videoPreview.src=url;
+  });
+}
+async function prepareVideoPreview(file,generation,signal){
+  const note=$('#videoPreviewStatus');
+  let url=state.url;
+  try{
+    try{ await loadPreviewSource(url,signal); }
+    catch(error){
+      if(signal.aborted)return;
+      note.textContent='Preparing a compatible preview…';
+      const query=new URLSearchParams({filename:file.name});
+      const res=await fetch(`/api/video-preview?${query}`,{method:'POST',body:file,signal});
+      if(!res.ok)throw error;
+      const blob=await res.blob();
+      if(signal.aborted)return;
+      url=URL.createObjectURL(blob);
+      URL.revokeObjectURL(state.url);
+      state.url=url;
+      await loadPreviewSource(url,signal);
+    }
+    if(signal.aborted)return;
+    loopHeadPreview.src=url;
+    playPauseButton.disabled=seamPreviewButton.disabled=seekInput.disabled=false;
+    badge.className='badge ok'; badge.textContent='Video ready';
+    note.textContent='';
+    buildTimeline(url,generation);
+  }catch{
+    if(signal.aborted)return;
+    badge.className='badge warn';badge.textContent='Preview unavailable';
+    note.textContent='Preview unavailable. Trim by time or export directly from the source.';
+  }
+}
 async function loadFile(file){
   if(!file) return;
   stopSeamPreview();
@@ -274,9 +340,10 @@ async function loadFile(file){
   const ok=['gif','mp4','webm','mov','mkv','avi','m4v',...imageExts].includes(ext);
   if(!ok){setStatus('Choose a GIF, image, or supported video file.','warn');return;}
   const generation=state.generation=(state.generation||0)+1;
+  state.previewJob?.abort();
   state.ready=false; state.width=state.height=state.duration=state.fps=0;
   if(timelineVideo){timelineVideo.removeAttribute('src');timelineVideo.load();}
-  bestLoopButton.disabled=false; loopInfo.replaceChildren(); resultEl.classList.add('hidden');
+  bestLoopButton.disabled=false; loopInfo.replaceChildren();
   if(state.url) URL.revokeObjectURL(state.url); resetMediaElements();
   state.file=file; state.url=URL.createObjectURL(file); state.kind=ext==='gif'?'gif':imageExts.includes(ext)?'image':'video'; state.transformDirty=false; state.panX=0; state.panY=0;
   badge.className='badge warn'; badge.textContent='Reading media…'; processButton.disabled=true;
@@ -286,16 +353,21 @@ async function loadFile(file){
     state.width=info.width; state.height=info.height; state.fps=Number(info.fps||0); state.duration=Number(info.duration||0);
     $('#fileInfo').textContent=`${file.name} · ${state.width}×${state.height} · ${formatBytes(file.size)}${state.duration?` · ${state.duration.toFixed(2)}s`:''}`;
     if(isVideo()){
-      loopHeadPreview.src=state.url; smoothLoopInput.checked=false;
-      videoPreview.src=state.url; videoPreview.classList.remove('hidden'); videoPreview.loop=false; adaptiveFpsInput.checked=true;
+      smoothLoopInput.checked=false;
+      videoPreview.classList.remove('hidden'); videoPreview.loop=false; adaptiveFpsInput.checked=true;
+      playPauseButton.disabled=seamPreviewButton.disabled=seekInput.disabled=true;
+      $('#videoPreviewStatus').textContent='Loading preview…';
+      const timeline=$('#timelineFrames');
+      timeline.getContext('2d').clearRect(0,0,timeline.width,timeline.height);
       startInput.value='0'; endInput.value=state.duration.toFixed(2); fpsInput.value=String(Math.min(50,Math.max(1,Number((state.fps||24).toFixed(3)))));
       seekInput.max=String(state.duration); seekInput.value='0'; seekTime.textContent=`0.00 / ${state.duration.toFixed(2)}s`;
       sanitizeClip();
     } else { imagePreview.src=state.url; imagePreview.classList.remove('hidden'); }
     $('#videoPanel').classList.toggle('hidden',!isVideo()); $('#previewEmpty').classList.add('hidden'); $('#stageWrap').classList.remove('hidden');
     $('#framingPanel').classList.toggle('hidden',isUnframedMode());
-    resetFraming(); renderMode(); state.ready=true; processButton.disabled=!!state.exporting; badge.className='badge ok'; badge.textContent=isGif()?'GIF ready':isImage()?'Image ready':'Video ready';
-    if(isVideo())buildTimeline(state.url,generation);
+    resetFraming(); renderMode(); state.ready=true; processButton.disabled=!!state.exporting;
+    badge.className=isVideo()?'badge warn':'badge ok'; badge.textContent=isGif()?'GIF ready':isImage()?'Image ready':'Loading preview…';
+    if(isVideo()){state.previewJob=new AbortController();prepareVideoPreview(file,generation,state.previewJob.signal);}
     setStatus(isImage()?'Ready. Adjust framing if needed.':isVideo()?'Ready. Adjust clip/framing if needed.':'Ready. Adjust framing if needed.','ok');
   }catch(err){ if(generation!==state.generation)return; badge.className='badge warn'; badge.textContent='Needs attention'; setStatus(err.message,'warn'); }
 }
@@ -558,18 +630,17 @@ bestLoopButton.addEventListener('click',async()=>{
 processButton.addEventListener('click',async()=>{
   if(!state.file||!state.ready||state.exporting)return;
   if(!heightInput.checkValidity()){heightInput.reportValidity();return;}
-  const file=state.file, mode=state.mode, generation=state.generation;
-  state.exporting=true; processButton.disabled=true; resultEl.classList.add('hidden'); badge.className='badge warn'; badge.textContent='Encoding…';
+  const file=state.file, mode=state.mode;
+  const label=`${file.name} · ${$('#previewTitle').textContent.split(' preview')[0]}`;
+  state.exporting=true; processButton.disabled=true; resultEl.classList.add('hidden');
   const params={mode:state.mode,tint_color:tintColor.value,tint_strength:tintStrength.value,delivery:$('#zipOutput').checked?'zip':'folder'};
-  const legacyWidthOK=state.mode==='artwork'?state.width>=613:state.mode==='workshop'?state.width>=632:true;
-  const legacyEligible=['artwork','workshop','optimize'].includes(state.mode)&&legacyWidthOK;
-  if(isGif()&&!state.transformDirty&&legacyEligible){params.engine='legacy';}
+  if(usesLegacyGif()){params.engine='legacy';}
   else {
     params.engine=isImage()?'image':'media'; params.height=['artwork','workshop','single'].includes(state.mode)?frameHeight():0; params.fit=fitInput.value; params.zoom=currentZoom(); params.panx=state.panX.toFixed(5); params.pany=state.panY.toFixed(5);
     if(isVideo()){const {s,e}=sanitizeClip();params.start=s;params.end=e;params.fps=Math.min(50,Math.max(1,Number(fpsInput.value||state.fps||24)));params.adaptive=adaptiveFpsInput.checked?'1':'0';params.loop_blend=loopBlendSeconds(s,e);}
   }
   const runMessage=params.engine==='legacy'?'Optimizing GIF…':params.engine==='image'?'Processing image…':isGif()?'Framing and optimizing GIF…':'Encoding video…';
-  setStatus(runMessage);
+  exportStatusEl.textContent=`${label} · ${runMessage}`;
   try{
     const res=await postFile('/api/process',params,file); if(!res.ok){let msg=`Processing failed (${res.status}).`;try{msg=(await res.json()).error||msg;}catch{}throw new Error(msg);}
     let meta,completion;
@@ -582,10 +653,9 @@ processButton.addEventListener('click',async()=>{
       const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=downloadName;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),3000);
       completion='Done. ZIP downloaded.';
     }
-    if(generation!==state.generation||mode!==state.mode)return;
-    badge.className=`badge ${meta?.exact?'ok':'warn'}`;badge.textContent=meta?.quality_mode||'Done';setStatus(completion);
+    exportStatusEl.textContent=`${label} · ${completion}`;
     if(meta){const names=meta.output_names||meta.sizes.map((_,i)=>`${i+1}.gif`);const details=[meta.engine?`Engine: <strong>${meta.engine}</strong>`:'',meta.working_dimensions?`Size: <strong>${meta.working_dimensions[0]}×${meta.working_dimensions[1]}</strong>`:'',meta.fps?`FPS: <strong>${Number(meta.fps).toFixed(2)}</strong>${meta.fps_adjusted?` (optimizer requested ${Number(meta.requested_fps).toFixed(2)})`:''}${meta.fps_capped_for_gif?` (GIF-safe cap from ${Number(meta.user_requested_fps).toFixed(2)})`:''}`:'',meta.duration?`Clip: <strong>${Number(meta.duration).toFixed(2)}s</strong>`:'',meta.colors?`Palette: <strong>${meta.colors} colors</strong>`:'',meta.passes?`Passes: <strong>${meta.passes}</strong>`:''].filter(Boolean).join(' · ');resultEl.innerHTML=`<strong>${meta.quality_mode}</strong>${details?`<div class="result-details">${details}</div>`:''}<div class="result-grid">${meta.sizes.map((s,i)=>`<div class="result-pill">${names[i]}<br><strong>${formatBytes(s)}</strong></div>`).join('')}</div>`;resultEl.classList.remove('hidden');}
-  }catch(err){if(generation===state.generation&&mode===state.mode){badge.className='badge warn';badge.textContent='Needs attention';setStatus(err.message,'warn');}}
+  }catch(err){exportStatusEl.textContent=`${label} · ${err.message}`;}
   finally{state.exporting=false;processButton.disabled=!state.ready;}
 });
 

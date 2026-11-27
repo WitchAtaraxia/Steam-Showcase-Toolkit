@@ -292,6 +292,7 @@ input[type=checkbox] { accent-color:var(--accent); }
 .primary:active:not(:disabled) { transform:translateY(1px); }
 .primary:disabled { cursor:not-allowed; filter:grayscale(.6); opacity:.38; box-shadow:none; }
 .status { margin-top:12px; color:var(--muted); font-size:12px; }
+#exportStatus:empty, #videoPreviewStatus:empty { display:none; }
 .result { margin-top:12px; border-top:1px solid var(--line-soft); padding-top:12px; }
 .result strong { color:#f0e6f4; }
 .result-details { margin-top:5px; color:var(--muted); }

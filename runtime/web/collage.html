@@ -1241,9 +1241,9 @@ function quantizeRgba(rgba,width,height,allowTransparency=false){
     const manifestBytes=new TextEncoder().encode(JSON.stringify({version:1,pages:pages.map((p,i)=>({length:pngs[i].size,holdCs:clamp(Math.round(Number(p.holdCs)||200),10,6000)}))})),len=new Uint8Array(4);new DataView(len.buffer).setUint32(0,manifestBytes.length,true);
     const payload=new Blob([new TextEncoder().encode('SSTPAGESGIF1\n'),len,manifestBytes,...pngs],{type:'application/x-steam-showcase-pages'});onProgress(.66,'Optimizing static pages · 256 colors');
     const response=await fetch('/api/collage-pages-gif?limit=5242880',{method:'POST',headers:{'Content-Type':'application/x-steam-showcase-pages'},body:payload});if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.error||'Could not encode Pages GIF.');}
-    const blob=await response.blob();blob.sstStrategy=response.headers.get('X-SST-Strategy')||'256 colors';blob.sstOverLimit=response.headers.get('X-SST-Over-Limit')==='1';blob.sstWidth=Number(response.headers.get('X-SST-Width'))||OUTPUT_WIDTH;blob.sstHeight=Number(response.headers.get('X-SST-Height'))||H;onProgress(1,`Done · ${blob.sstStrategy}`);return blob;
+    const blob=await response.blob();blob.sstStrategy=response.headers.get('X-SST-Strategy')||'256 colors';blob.sstWidth=Number(response.headers.get('X-SST-Width'))||OUTPUT_WIDTH;blob.sstHeight=Number(response.headers.get('X-SST-Height'))||H;onProgress(1,`Done · ${blob.sstStrategy}`);return blob;
   }
-  async function runPagesGifExport(){try{showExport('Rendering pages GIF…');const blob=await exportPagesGifBlob(setProgress);downloadBlob(blob,`steam_collage_pages_${blob.sstWidth}x${blob.sstHeight}_${stamp()}.gif`);const mb=blob.size/1e6,quality=blob.sstStrategy?` · ${blob.sstStrategy}`:'';toast(`Pages GIF exported · ${pages.length} page${pages.length===1?'':'s'} · ${mb.toFixed(2)} MB${quality}${blob.sstOverLimit?' · over Steam 5 MiB: shorten the shared page height':''}`);}catch(e){console.error(e);toast(e.message||'Pages GIF export failed.',true);}finally{hideExport();}}
+  async function runPagesGifExport(){try{showExport('Rendering pages GIF…');const blob=await exportPagesGifBlob(setProgress);downloadBlob(blob,`steam_collage_pages_${blob.sstWidth}x${blob.sstHeight}_${stamp()}.gif`);const mb=blob.size/1048576,quality=blob.sstStrategy?` · ${blob.sstStrategy}`:'';toast(`Pages GIF exported · ${pages.length} page${pages.length===1?'':'s'} · ${mb.toFixed(2)} MiB${quality}`);}catch(e){console.error(e);toast(e.message||'Pages GIF export failed.',true);}finally{hideExport();}}
   function gifDelta(prev,cur,width,height){
     let x0=width,y0=height,x1=-1,y1=-1,changed=0;
     for(let y=0,p=0;y<height;y++)for(let x=0;x<width;x++,p+=4){if(prev[p]===cur[p]&&prev[p+1]===cur[p+1]&&prev[p+2]===cur[p+2]&&prev[p+3]===cur[p+3])continue;if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;changed++;}
@@ -1270,7 +1270,19 @@ function quantizeRgba(rgba,width,height,allowTransparency=false){
       }
       previous=rgba;if(i%2===1)await new Promise(requestAnimationFrame);
     }
-    onProgress(.98,'Finalizing GIF');const blob=enc.finish();onProgress(1,'Done');return blob;
+    onProgress(.98,'Finalizing GIF');
+    let blob=enc.finish();
+    if(blob.size>5*1024*1024){
+      onProgress(.99,'Fitting GIF to 5 MiB');
+      const response=await fetch('/api/collage-fit-gif?filename=collage.gif',{method:'POST',body:blob});
+      if(!response.ok){
+        const data=await response.json().catch(()=>({}));
+        throw new Error(data.error||'This GIF exceeds 5 MiB. Reduce the collage height or shorten the animation.');
+      }
+      blob=await response.blob();
+      if(blob.size>5*1024*1024)throw new Error('This GIF exceeds 5 MiB. Reduce the collage height or shorten the animation.');
+    }
+    onProgress(1,'Done');return blob;
   }
   function downloadBlob(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),10000);}
   function stamp(){const d=new Date(),p=n=>String(n).padStart(2,'0');return`${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}`;}
