@@ -44,10 +44,12 @@ Collage projects are saved in `%LOCALAPPDATA%\SteamShowcaseToolkit\projects`, so
 
 ## Third-party components
 
-The Windows download includes Gifsicle 1.95 with its GPL license and upstream source. The launcher installs Pillow and imageio-ffmpeg. These components retain their own licenses.
+The Windows ZIP includes Gifsicle 1.95, its source archive, and its GPL license in the runtime/bin folder. Pillow and imageio-ffmpeg retain their upstream licenses. FFmpeg's license terms depend on the installed build.
 
 ## License
 
-The original application source is licensed under [GNU GPLv3](LICENSE). Logos and branding artwork are excluded. Third-party components keep their own licenses.
+Copyright (C) 2026 Witch Ataraxia.
 
-The legacy EXE launcher's source and licensing provenance are still being checked; it is outside this license grant. See [LICENSING.md](LICENSING.md) for the scope and component details.
+The Toolkit's original application source is licensed under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only). This covers the Python backend, browser interface, batch startup script, and tests, including copies of that code in the Windows ZIP. The license file includes the warranty disclaimer.
+
+Branding, trademarks, and user-supplied media remain subject to their owners' terms. The legacy Go launcher's source and licensing provenance are still being checked. The application can also be started directly with runtime/start_windows.bat.
