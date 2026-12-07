@@ -8,11 +8,10 @@ Create GIFs and images for Steam showcases. Trim videos, adjust the framing, pre
 
 ## Getting started
 
-1. Install Python 3.10 or newer if you do not already have it.
-2. Download and extract the Windows ZIP from [Releases](https://github.com/WitchAtaraxia/Steam-Showcase-Toolkit/releases/latest).
-3. Run `SteamShowcaseToolkit.exe`. Keep the `runtime` folder beside it.
+1. Download and extract the Windows x64 ZIP from [Releases](https://github.com/WitchAtaraxia/Steam-Showcase-Toolkit/releases/latest).
+2. Run `SteamShowcaseToolkit.exe`. Keep the `runtime` folder beside it.
 
-The launcher installs media dependencies on first use, which requires an internet connection. Media processing runs locally.
+The Windows ZIP includes Python and the media dependencies. Media processing runs locally.
 
 ## Features
 
